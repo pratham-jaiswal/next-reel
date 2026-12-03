@@ -1,5 +1,6 @@
+import { readTraktDataCache, writeTraktDataCache } from './library-cache'
+
 const AUTH_URL = 'https://auth.trakt.tv'
-const API_URL = 'https://api.trakt.tv'
 const TOKEN_STORAGE_KEY = 'next-reel.trakt.tokens'
 const STATE_STORAGE_KEY = 'next-reel.trakt.state'
 const VERIFIER_STORAGE_KEY = 'next-reel.trakt.verifier'
@@ -334,10 +335,9 @@ async function getValidAccessToken(): Promise<string> {
 
 async function fetchApiPage<T>(path: string): Promise<T> {
   let accessToken = await getValidAccessToken()
-  const url = new URL(path, API_URL)
 
   const sendRequest = (token: string) =>
-    fetch(url, {
+    fetch(`/api/trakt${path}`, {
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -371,6 +371,10 @@ async function fetchAllPages(path: string): Promise<TraktLibraryItem[]> {
 }
 
 export async function fetchTraktShowSummary(id: number): Promise<TraktSeasonSummary> {
+  const cacheKey = `show-summary:${id}`
+  const cached = await readTraktDataCache<TraktSeasonSummary>(cacheKey)
+  if (cached) return cached
+
   interface TraktSeason {
     number: number
     episode_count?: number
@@ -388,16 +392,22 @@ export async function fetchTraktShowSummary(id: number): Promise<TraktSeasonSumm
     0,
   )
 
-  return {
+  const summary = {
     season_count: media.season_count ?? regularSeasons.length,
     episode_count: media.episode_count ?? episode_count,
   }
+  await writeTraktDataCache(cacheKey, summary).catch(() => undefined)
+  return summary
 }
 
 export async function fetchTraktMediaDetails(
   type: TraktMediaType,
   id: number,
 ): Promise<TraktMediaDetails> {
+  const cacheKey = `media-details:${type}:${id}`
+  const cached = await readTraktDataCache<TraktMediaDetails>(cacheKey)
+  if (cached) return cached
+
   const pluralType = type === 'movie' ? 'movies' : 'shows'
   const [media, people, seasonSummary] = await Promise.all([
     fetchApiPage<TraktMedia>(`/${pluralType}/${id}?extended=full`),
@@ -405,7 +415,9 @@ export async function fetchTraktMediaDetails(
     type === 'show' ? fetchTraktShowSummary(id) : Promise.resolve(undefined),
   ])
 
-  return { media, people, seasonSummary }
+  const details = { media, people, seasonSummary }
+  await writeTraktDataCache(cacheKey, details).catch(() => undefined)
+  return details
 }
 
 export async function fetchTraktLibrary(): Promise<TraktLibrary> {

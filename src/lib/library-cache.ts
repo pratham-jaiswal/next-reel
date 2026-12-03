@@ -1,14 +1,29 @@
 import type { TraktLibrary } from './trakt'
 
 const DATABASE_NAME = 'next-reel'
-const DATABASE_VERSION = 2
+const DATABASE_VERSION = 3
 const STORE_NAME = 'library-cache'
 const POSTER_STORE_NAME = 'poster-cache'
+const DATA_STORE_NAME = 'trakt-data-cache'
 const LIBRARY_KEY = 'trakt-library'
+
+export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
 interface LibraryRecord {
   key: string
   value: TraktLibrary
+  savedAt: number
+}
+
+interface DataRecord {
+  key: string
+  value: unknown
+  savedAt: number
+}
+
+interface PosterRecord {
+  url: string
+  blob: Blob
   savedAt: number
 }
 
@@ -28,6 +43,9 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!database.objectStoreNames.contains(POSTER_STORE_NAME)) {
         database.createObjectStore(POSTER_STORE_NAME, { keyPath: 'url' })
+      }
+      if (!database.objectStoreNames.contains(DATA_STORE_NAME)) {
+        database.createObjectStore(DATA_STORE_NAME, { keyPath: 'key' })
       }
     }
 
@@ -52,7 +70,14 @@ export async function readLibraryCache(): Promise<LibraryRecord | null> {
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readonly')
     const request = transaction.objectStore(STORE_NAME).get(LIBRARY_KEY)
-    request.onsuccess = () => resolve((request.result as LibraryRecord | undefined) ?? null)
+    request.onsuccess = () => {
+      const record = request.result as LibraryRecord | undefined
+      if (!record || Date.now() - record.savedAt >= CACHE_TTL_MS) {
+        resolve(null)
+        return
+      }
+      resolve(record)
+    }
     request.onerror = () => reject(request.error)
   })
 }
@@ -90,16 +115,18 @@ function normalizePosterUrl(imagePath: string): string {
 
 async function loadPosterBlob(url: string): Promise<Blob> {
   const database = await openDatabase()
-  const cachedBlob = await new Promise<Blob | null>((resolve, reject) => {
+  const posterRecord = await new Promise<PosterRecord | null>((resolve, reject) => {
     const request = database
       .transaction(POSTER_STORE_NAME, 'readonly')
       .objectStore(POSTER_STORE_NAME)
       .get(url)
-    request.onsuccess = () => resolve((request.result?.blob as Blob | undefined) ?? null)
+    request.onsuccess = () => resolve((request.result as PosterRecord | undefined) ?? null)
     request.onerror = () => reject(request.error)
   })
 
-  if (cachedBlob) return cachedBlob
+  if (posterRecord && Date.now() - posterRecord.savedAt < CACHE_TTL_MS * 30) {
+    return posterRecord.blob
+  }
 
   const response = await fetch(url, { mode: 'cors', credentials: 'omit' })
   if (!response.ok) throw new Error(`Poster request failed (${response.status}).`)
@@ -109,13 +136,59 @@ async function loadPosterBlob(url: string): Promise<Blob> {
 
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(POSTER_STORE_NAME, 'readwrite')
-    transaction.objectStore(POSTER_STORE_NAME).put({ url, blob })
+    transaction.objectStore(POSTER_STORE_NAME).put({ url, blob, savedAt: Date.now() } satisfies PosterRecord)
     transaction.oncomplete = () => resolve()
     transaction.onerror = () => reject(transaction.error)
     transaction.onabort = () => reject(transaction.error)
   })
 
   return blob
+}
+
+export async function readTraktDataCache<T>(key: string): Promise<T | null> {
+  const database = await openDatabase()
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(DATA_STORE_NAME, 'readonly')
+    const request = transaction.objectStore(DATA_STORE_NAME).get(key)
+    request.onsuccess = () => {
+      const record = request.result as DataRecord | undefined
+      if (!record || Date.now() - record.savedAt >= CACHE_TTL_MS) {
+        resolve(null)
+        return
+      }
+      resolve(record.value as T)
+    }
+    request.onerror = () => reject(request.error)
+  })
+}
+
+export async function writeTraktDataCache<T>(key: string, value: T): Promise<void> {
+  const database = await openDatabase()
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(DATA_STORE_NAME, 'readwrite')
+    transaction.objectStore(DATA_STORE_NAME).put({ key, value, savedAt: Date.now() } satisfies DataRecord)
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error)
+    transaction.onabort = () => reject(transaction.error)
+  })
+}
+
+export async function clearTraktDataCaches(): Promise<void> {
+  const database = await openDatabase()
+  await Promise.all([
+    new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(DATA_STORE_NAME, 'readwrite')
+      transaction.objectStore(DATA_STORE_NAME).clear()
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    }),
+    new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(POSTER_STORE_NAME, 'readwrite')
+      transaction.objectStore(POSTER_STORE_NAME).clear()
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    }),
+  ])
 }
 
 export function getCachedPoster(imagePath: string): Promise<Blob> {

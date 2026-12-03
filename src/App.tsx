@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { getCachedPoster, readLibraryCache, writeLibraryCache } from './lib/library-cache'
+import ReactMarkdown from 'react-markdown'
+import { clearTraktDataCaches, getCachedPoster, readLibraryCache, writeLibraryCache } from './lib/library-cache'
+import { requestOpenRouterChat } from './lib/openrouter-chat'
 import {
   beginTraktAuthorization,
   clearTraktCallback,
@@ -241,6 +243,8 @@ function App() {
     setIsRefreshing(true)
 
     try {
+      await clearTraktDataCaches()
+      showSummaryCache.clear()
       const freshLibrary = await fetchTraktLibrary()
       setLibrary(freshLibrary)
       setCachedAt(Date.now())
@@ -278,9 +282,11 @@ function App() {
         )
       }
 
+      let hasFreshLibraryCache = false
       try {
         const cachedLibrary = await readLibraryCache()
         if (cachedLibrary) {
+          hasFreshLibraryCache = true
           setLibrary(cachedLibrary.value)
           setCachedAt(cachedLibrary.savedAt)
         }
@@ -313,7 +319,9 @@ function App() {
 
       if (hasTraktSession()) {
         setIsConnected(true)
-        await refreshLibrary()
+        if (!hasFreshLibraryCache) {
+          await refreshLibrary()
+        }
       }
     }
 
@@ -349,17 +357,28 @@ function App() {
     const trimmedPrompt = prompt.trim()
     if (!trimmedPrompt || isChatThinking) return
 
-    setChatMessages((messages) => [...messages, { role: 'user', text: trimmedPrompt }])
+    const history = [...chatMessages, { role: 'user' as const, text: trimmedPrompt }]
+    setChatMessages(history)
     setChatInput('')
     setIsChatThinking(true)
 
-    window.setTimeout(() => {
+    void requestOpenRouterChat(trimmedPrompt, {
+      view: selectedView,
+      media: selectedMedia,
+      items: visibleItems,
+      history: chatMessages,
+    }).then((reply) => {
+      setChatMessages((messages) => [...messages, { role: 'assistant', text: reply }])
+    }).catch((cause) => {
+      const fallback = buildLibraryResponse(trimmedPrompt, visibleItems, isConnected)
+      const message = cause instanceof Error ? cause.message : 'OpenRouter is unavailable'
       setChatMessages((messages) => [
         ...messages,
-        { role: 'assistant', text: buildLibraryResponse(trimmedPrompt, visibleItems, isConnected) },
+        { role: 'assistant', text: `${fallback}\n\nAI fallback: ${message}.` },
       ])
+    }).finally(() => {
       setIsChatThinking(false)
-    }, 280)
+    })
   }
 
   function submitChat(event: FormEvent<HTMLFormElement>) {
@@ -492,7 +511,9 @@ function App() {
           <div className="chat-thread" role="log" aria-live="polite">
             {chatMessages.map((message, index) => (
               <div className={`chat-message chat-message-${message.role}`} key={`${message.role}-${index}`}>
-                <p>{message.text}</p>
+                {message.role === 'assistant'
+                  ? <div className="chat-markdown"><ReactMarkdown>{message.text}</ReactMarkdown></div>
+                  : <p>{message.text}</p>}
               </div>
             ))}
             {isChatThinking && (
