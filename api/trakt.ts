@@ -6,8 +6,8 @@ export default async function handler(request: Request): Promise<Response> {
   }
 
   const url = new URL(request.url)
-  const traktPath = url.pathname.replace(/^\/api\/trakt/, '') + url.search
-  if (!/^\/(?:sync|movies|shows|users|lists|calendars|recommendations)(?:\/|\?|$)/.test(traktPath)) {
+  const traktPath = url.searchParams.get('path')?.trim()
+  if (!traktPath || !/^\/(?:sync|movies|shows|users|lists|calendars|recommendations)(?:\/|\?|$)/.test(traktPath)) {
     return Response.json({ error: 'Unsupported Trakt API path' }, { status: 400 })
   }
 

@@ -337,7 +337,7 @@ async function fetchApiPage<T>(path: string): Promise<T> {
   let accessToken = await getValidAccessToken()
 
   const sendRequest = (token: string) =>
-    fetch(`/api/trakt${path}`, {
+    fetch(`/api/trakt?path=${encodeURIComponent(path)}`, {
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
