@@ -666,9 +666,14 @@ h1 {
   cursor: pointer;
 }
 
-.chat-suggestions button:hover {
+.chat-suggestions button:hover:not(:disabled) {
   border-color: #69706b;
   color: #fff;
+}
+
+.chat-suggestions button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .chat-composer {
@@ -692,6 +697,11 @@ h1 {
 
 .chat-composer input::placeholder {
   color: #7f8580;
+}
+
+.chat-composer input:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .chat-composer:focus-within {

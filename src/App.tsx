@@ -355,7 +355,7 @@ function App() {
 
   function sendChatPrompt(prompt: string) {
     const trimmedPrompt = prompt.trim()
-    if (!trimmedPrompt || isChatThinking) return
+    if (!isConnected || !trimmedPrompt || isChatThinking) return
 
     const history = [...chatMessages, { role: 'user' as const, text: trimmedPrompt }]
     setChatMessages(history)
@@ -516,6 +516,18 @@ function App() {
                   : <p>{message.text}</p>}
               </div>
             ))}
+            {!isConnected && (
+              <>
+                <div className="chat-message chat-message-user">
+                  <p>Something fun for tonight, maybe a quick movie.</p>
+                </div>
+                <div className="chat-message chat-message-assistant">
+                  <div className="chat-markdown">
+                    <ReactMarkdown>{'Try **The Nice Guys** for a fast-paced comedy, or **Bullet Train** for a lighter action pick.'}</ReactMarkdown>
+                  </div>
+                </div>
+              </>
+            )}
             {isChatThinking && (
               <div className="chat-message chat-message-assistant chat-thinking" aria-label="Assistant is thinking">
                 <span /><span /><span />
@@ -526,7 +538,7 @@ function App() {
 
           <div className="chat-suggestions" aria-label="Suggested prompts">
             {['What should I watch tonight?', 'Find highly rated titles', 'Short movies under 100 minutes'].map((prompt) => (
-              <button key={prompt} type="button" onClick={() => askSuggestion(prompt)}>{prompt}</button>
+              <button key={prompt} type="button" disabled={!isConnected} onClick={() => askSuggestion(prompt)}>{prompt}</button>
             ))}
           </div>
 
@@ -536,10 +548,11 @@ function App() {
               id="chat-input"
               value={chatInput}
               onChange={(event) => setChatInput(event.target.value)}
-              placeholder="Ask for a movie, show, mood, or runtime…"
+              placeholder={isConnected ? 'Ask for a movie, show, mood, or runtime…' : 'Connect Trakt to start chatting'}
               autoComplete="off"
+              disabled={!isConnected}
             />
-            <button type="submit" disabled={!chatInput.trim() || isChatThinking} aria-label="Send message">
+            <button type="submit" disabled={!isConnected || !chatInput.trim() || isChatThinking} aria-label="Send message">
               Send
             </button>
           </form>
