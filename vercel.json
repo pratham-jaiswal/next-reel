@@ -1,5 +1,6 @@
 {
   "rewrites": [
+    { "source": "/api/trakt/:path*", "destination": "/api/trakt/:path*" },
     { "source": "/callback", "destination": "/index.html" }
   ]
 }
