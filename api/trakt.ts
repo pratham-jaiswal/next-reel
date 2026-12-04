@@ -1,20 +1,22 @@
-const environment = (globalThis as typeof globalThis & { process?: { env: Record<string, string | undefined> } }).process?.env ?? {}
+import type { VercelRequest, VercelResponse } from '@vercel/node'
 
-export default async function handler(request: Request): Promise<Response> {
+export default async function handler(request: VercelRequest, response: VercelResponse) {
   if (request.method !== 'GET') {
-    return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'GET' } })
+    response.setHeader('Allow', 'GET')
+    return response.status(405).json({ error: 'Method not allowed' })
   }
 
-  const url = new URL(request.url)
-  const traktPath = url.searchParams.get('path')?.trim()
+  const pathParam = request.query.path
+  const traktPath = (Array.isArray(pathParam) ? pathParam[0] : pathParam)?.trim()
   if (!traktPath || !/^\/(?:sync|movies|shows|users|lists|calendars|recommendations)(?:\/|\?|$)/.test(traktPath)) {
-    return Response.json({ error: 'Unsupported Trakt API path' }, { status: 400 })
+    return response.status(400).json({ error: 'Unsupported Trakt API path' })
   }
 
-  const authorization = request.headers.get('authorization')
+  const headerAuthorization = request.headers.authorization
+  const authorization = Array.isArray(headerAuthorization) ? headerAuthorization[0] : headerAuthorization
   const isPublicMediaRequest = /^\/(?:movies|shows)\/[^/?]+/.test(traktPath)
   if (!isPublicMediaRequest && (!authorization || !authorization.startsWith('Bearer '))) {
-    return Response.json({ error: 'Trakt authorization required' }, { status: 401 })
+    return response.status(401).json({ error: 'Trakt authorization required' })
   }
 
   try {
@@ -24,21 +26,20 @@ export default async function handler(request: Request): Promise<Response> {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'User-Agent': 'Next-Reel/1.0',
-        'trakt-api-key': environment.VITE_TRAKT_CLIENT_ID?.trim() ?? '',
+        'trakt-api-key': process.env.VITE_TRAKT_CLIENT_ID?.trim() ?? '',
         'trakt-api-version': '2',
       },
     })
 
     const text = await upstream.text()
     if (upstream.status === 403 && text.toLowerCase().includes('cloudflare')) {
-      return Response.json({ error: 'Trakt has blocked this network IP.', status: 403 }, { status: 403 })
+      return response.status(403).json({ error: 'Trakt has blocked this network IP.', status: 403 })
     }
 
-    return new Response(text, {
-      status: upstream.status,
-      headers: { 'Content-Type': upstream.headers.get('content-type') || 'application/json' },
-    })
+    response.status(upstream.status)
+    response.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
+    return response.send(text)
   } catch {
-    return Response.json({ error: 'Trakt API request failed' }, { status: 502 })
+    return response.status(502).json({ error: 'Trakt API request failed' })
   }
 }
