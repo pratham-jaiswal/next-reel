@@ -309,10 +309,18 @@ export async function requestOpenRouterChat(prompt: string, context: OpenRouterC
         messages,
       }, controller.signal)
 
-      const payload = await response.json() as {
+      const responseText = await response.text()
+      let payload: {
         reply?: unknown
         toolCalls?: AgentToolCall[]
         error?: unknown
+      }
+      try {
+        payload = JSON.parse(responseText) as typeof payload
+      } catch {
+        throw new Error(responseText.trim().startsWith('A server error')
+          ? 'Chat server failed (HTTP 500). Check the Vercel function logs.'
+          : 'Chat service returned an invalid response.')
       }
       if (!response.ok) {
         throw new Error(typeof payload.error === 'string' ? payload.error : 'Chat service unavailable')

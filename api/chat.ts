@@ -1,13 +1,15 @@
-const environment = (globalThis as typeof globalThis & { process?: { env: Record<string, string | undefined> } }).process?.env ?? {}
+import type { VercelRequest, VercelResponse } from '@vercel/node'
 
 const requests = new Map<string, { count: number; resetAt: number }>()
 
-export default async function handler(request: Request): Promise<Response> {
+export default async function handler(request: VercelRequest, response: VercelResponse) {
   if (request.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'POST' } })
+    response.setHeader('Allow', 'POST')
+    return response.status(405).json({ error: 'Method not allowed' })
   }
 
-  const address = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+  const forwardedAddress = request.headers['x-forwarded-for']
+  const address = (Array.isArray(forwardedAddress) ? forwardedAddress[0] : forwardedAddress)?.split(',')[0]?.trim() || 'unknown'
   const now = Date.now()
   const requestWindow = requests.get(address)
   if (!requestWindow || requestWindow.resetAt <= now) {
@@ -15,29 +17,30 @@ export default async function handler(request: Request): Promise<Response> {
   } else {
     requestWindow.count += 1
     if (requestWindow.count > 30) {
-      return Response.json({ error: 'Too many chat requests' }, { status: 429, headers: { 'Retry-After': '60' } })
+      response.setHeader('Retry-After', '60')
+      return response.status(429).json({ error: 'Too many chat requests' })
     }
   }
 
   let payload: { prompt?: unknown; view?: unknown; media?: unknown; messages?: unknown }
   try {
-    payload = await request.json() as typeof payload
+    payload = typeof request.body === 'string' ? JSON.parse(request.body) as typeof payload : request.body as typeof payload
   } catch {
-    return Response.json({ error: 'Invalid JSON request' }, { status: 400 })
+    return response.status(400).json({ error: 'Invalid JSON request' })
   }
 
   const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''
   if (!prompt || prompt.length > 2000) {
-    return Response.json({ error: 'Prompt must be between 1 and 2000 characters' }, { status: 422 })
+    return response.status(422).json({ error: 'Prompt must be between 1 and 2000 characters' })
   }
 
-  const apiKey = environment.OPENROUTER_API_KEY?.trim()
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim()
   if (!apiKey) {
-    return Response.json({ error: 'OpenRouter is not configured' }, { status: 503 })
+    return response.status(503).json({ error: 'OpenRouter is not configured' })
   }
 
-  const model = environment.OPENROUTER_MODEL?.trim() || 'openai/gpt-5.4-mini'
-  const models = [model, ...(environment.OPENROUTER_FALLBACK_MODELS ?? '')
+  const model = process.env.OPENROUTER_MODEL?.trim() || 'openai/gpt-5.4-mini'
+  const models = [model, ...(process.env.OPENROUTER_FALLBACK_MODELS ?? '')
     .split(',')
     .map((fallback) => fallback.trim())
     .filter((fallback) => fallback && fallback !== model)
@@ -110,7 +113,7 @@ export default async function handler(request: Request): Promise<Response> {
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        'HTTP-Referer': environment.OPENROUTER_SITE_URL?.trim() || 'https://nextreel.prathamjaiswal.com',
+        'HTTP-Referer': process.env.OPENROUTER_SITE_URL?.trim() || 'https://nextreel.prathamjaiswal.com',
         'X-Title': 'Next Reel',
       },
       body: JSON.stringify({ model, models, temperature: 0.7, max_tokens: 500, tools, tool_choice: 'auto', provider: { allow_fallbacks: true }, messages: [{ role: 'system', content: systemPrompt }, ...conversation] }),
@@ -120,7 +123,7 @@ export default async function handler(request: Request): Promise<Response> {
     if (!upstream.ok) {
       const errorBody = await upstream.text().catch(() => '')
       console.error('OpenRouter request failed', { status: upstream.status, statusText: upstream.statusText, body: errorBody.slice(0, 2000) })
-      return Response.json({ error: 'OpenRouter request failed' }, { status: 502 })
+      return response.status(502).json({ error: 'OpenRouter request failed' })
     }
 
     const result = await upstream.json() as { choices?: Array<{ message?: { content?: unknown; tool_calls?: Array<{ id?: unknown; type?: unknown; function?: { name?: unknown; arguments?: unknown } }> } }> }
@@ -133,13 +136,13 @@ export default async function handler(request: Request): Promise<Response> {
         }).slice(0, 4)
       : []
 
-    if (toolCalls.length) return Response.json({ toolCalls })
+    if (toolCalls.length) return response.json({ toolCalls })
     if (typeof message?.content === 'string' && message.content.trim()) {
-      return Response.json({ reply: message.content.trim().slice(0, 8000) })
+      return response.json({ reply: message.content.trim().slice(0, 8000) })
     }
-    return Response.json({ error: 'OpenRouter returned an empty response' }, { status: 502 })
+    return response.status(502).json({ error: 'OpenRouter returned an empty response' })
   } catch {
-    return Response.json({ error: 'Chat service unavailable' }, { status: 502 })
+    return response.status(502).json({ error: 'Chat service unavailable' })
   } finally {
     clearTimeout(timeout)
   }
