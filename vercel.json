@@ -1,5 +1,13 @@
 {
   "rewrites": [
     { "source": "/callback", "destination": "/index.html" }
-  ]
+  ],
+  "github": {
+    "silent": true
+  },
+  "git": {
+    "deploymentEnabled": {
+      "main": true
+    }
+  }
 }
