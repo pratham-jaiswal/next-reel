@@ -72,7 +72,7 @@ vi.mock('../../src/lib/trakt', () => ({
   completeTraktAuthorization: vi.fn().mockResolvedValue(undefined),
   disconnectTrakt: vi.fn(() => { mockState.connected = false }),
   fetchTraktLibrary: vi.fn(async () => mockState.freshLibrary),
-  getTraktCallback: vi.fn(() => ({ code: null, state: null, error: null })),
+  getTraktCallback: vi.fn(() => ({ code: null as string | null, state: null as string | null, error: null as string | null })),
   hasTraktSession: vi.fn(() => mockState.connected),
   fetchTraktMediaDetails: vi.fn(async (): Promise<TraktMediaDetails> => ({
     media: mockState.freshLibrary.watchlist[0].movie!,
@@ -88,6 +88,13 @@ vi.mock('../../src/lib/trakt', () => ({
 }))
 
 import App from '../../src/App'
+import {
+  beginTraktAuthorization,
+  completeTraktAuthorization,
+  disconnectTrakt,
+  fetchTraktLibrary,
+  getTraktCallback,
+} from '../../src/lib/trakt'
 
 describe('App UI', () => {
   beforeEach(() => {
@@ -109,10 +116,30 @@ describe('App UI', () => {
     vi.clearAllMocks()
   })
 
-  it('renders disconnected state with Connect Trakt button', async () => {
+  it('renders disconnected state and handles Connect Trakt click', async () => {
     render(<App />)
-    expect(screen.getByRole('button', { name: 'Connect Trakt' })).toBeTruthy()
+    const connectBtn = screen.getByRole('button', { name: 'Connect Trakt' })
     expect((screen.getByLabelText('Ask Next Reel') as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(connectBtn)
+    await waitFor(() => {
+      expect(beginTraktAuthorization).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('handles OAuth callback error and code completion', async () => {
+    vi.mocked(getTraktCallback).mockReturnValueOnce({ code: null, state: null, error: 'access_denied' })
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('access_denied')
+    })
+    cleanup()
+
+    vi.mocked(getTraktCallback).mockReturnValueOnce({ code: 'abc-code', state: 'st-1', error: null })
+    render(<App />)
+    await waitFor(() => {
+      expect(completeTraktAuthorization).toHaveBeenCalledWith('abc-code', 'st-1')
+      expect(fetchTraktLibrary).toHaveBeenCalled()
+    })
   })
 
   it('loads cached library, switches tabs, opens details, chats, and clears chat', async () => {
@@ -162,5 +189,15 @@ describe('App UI', () => {
     await waitFor(() => {
       expect(screen.getByText(/AI fallback: OpenRouter down/)).toBeTruthy()
     })
+
+    // Refresh library and Disconnect
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => {
+      expect(fetchTraktLibrary).toHaveBeenCalled()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(disconnectTrakt).toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toContain('Disconnected')
   })
 })

@@ -1,0 +1,6 @@
+ignore:
+  - "vite.config.ts"
+  - "src/main.tsx"
+  - "src/vite-env.d.ts"
+  - "api/_types.ts"
+  - "tests/**"
