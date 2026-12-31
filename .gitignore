@@ -1,9 +1,11 @@
 node_modules/
 dist/
 coverage/
+.vercel/
 .env*
 !.env.example
 *.local
+*.har
 .DS_Store
 Thumbs.db
 *.pem
