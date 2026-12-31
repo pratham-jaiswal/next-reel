@@ -29,6 +29,11 @@ type ChatMessage = {
   text: string
 }
 
+const INITIAL_CHAT_MESSAGE: ChatMessage = {
+  role: 'assistant',
+  text: 'Tell me what you feel like watching. I’ll use your Trakt library to narrow it down.',
+}
+
 const pendingPosterLoads = new Map<Element, () => void>()
 let posterObserver: IntersectionObserver | null = null
 
@@ -229,14 +234,10 @@ function App() {
   const [isLoadingDetails, setIsLoadingDetails] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
   const detailDialogRef = useRef<HTMLDialogElement | null>(null)
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      role: 'assistant',
-      text: 'Tell me what you feel like watching. I’ll use your Trakt library to narrow it down.',
-    },
-  ])
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([INITIAL_CHAT_MESSAGE])
   const [chatSummary, setChatSummary] = useState('')
   const [compactedCount, setCompactedCount] = useState(0)
+  const [isConfirmingClearChat, setIsConfirmingClearChat] = useState(false)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
 
   async function refreshLibrary() {
@@ -359,6 +360,7 @@ function App() {
     const trimmedPrompt = prompt.trim()
     if (!isConnected || !trimmedPrompt || isChatThinking) return
 
+    setIsConfirmingClearChat(false)
     const history = [...chatMessages, { role: 'user' as const, text: trimmedPrompt }]
     setChatMessages(history)
     setChatInput('')
@@ -394,6 +396,13 @@ function App() {
 
   function askSuggestion(prompt: string) {
     sendChatPrompt(prompt)
+  }
+
+  function clearChat() {
+    setChatMessages([INITIAL_CHAT_MESSAGE])
+    setChatSummary('')
+    setCompactedCount(0)
+    setIsConfirmingClearChat(false)
   }
 
   function openDetails(item: TraktLibraryItem) {
@@ -512,6 +521,39 @@ function App() {
               <p className="chat-kicker">NEXT REEL ASSISTANT</p>
               <h1 id="chat-title">What do you want to watch?</h1>
             </div>
+            {chatMessages.length > 1 && (
+              <div className="chat-heading-actions">
+                {isConfirmingClearChat ? (
+                  <div className="chat-clear-confirm" role="group" aria-label="Confirm clearing chat">
+                    <span className="chat-clear-warning">Chats aren’t saved.</span>
+                    <button
+                      className="text-button chat-clear-yes"
+                      type="button"
+                      disabled={isChatThinking}
+                      onClick={clearChat}
+                    >
+                      Clear chat
+                    </button>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => setIsConfirmingClearChat(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    className="text-button"
+                    type="button"
+                    disabled={isChatThinking}
+                    onClick={() => setIsConfirmingClearChat(true)}
+                  >
+                    New chat
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="chat-thread" role="log" aria-live="polite">

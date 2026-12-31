@@ -456,6 +456,30 @@ h1 {
   margin-bottom: 24px;
 }
 
+.chat-heading-actions {
+  flex-shrink: 0;
+  padding-top: 4px;
+}
+
+.chat-clear-confirm {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chat-clear-warning {
+  color: #8f968f;
+  font-size: 12px;
+}
+
+.chat-clear-yes {
+  color: #f38ba8;
+}
+
+.chat-clear-yes:hover:not(:disabled) {
+  color: #ffb3c6;
+}
+
 .chat-heading h1 {
   max-width: 620px;
   font-size: clamp(36px, 5vw, 64px);
