@@ -2,11 +2,16 @@ name: Clear Repository Website
 
 on:
   deployment_status:
+  check_run:
+    types: [completed]
   workflow_dispatch:
 
 jobs:
   clear-website:
-    if: github.event_name == 'workflow_dispatch' || github.event.deployment_status.state == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'deployment_status' && github.event.deployment_status.state == 'success') ||
+      (github.event_name == 'check_run' && github.event.check_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Clear repository homepage URL
