@@ -1,6 +1,8 @@
 # Next Reel
 
-[![License: MIT](https://img.shields.io/github/license/pratham-jaiswal/next-reel)](./LICENSE)
+[![License: MIT](https://img.shields.io/github/license/pratham-jaiswal/next-reel?v=1)](./LICENSE)
+[![CodeFactor](https://www.codefactor.io/repository/github/pratham-jaiswal/next-reel/badge)](https://www.codefactor.io/repository/github/pratham-jaiswal/next-reel)
+[![codecov](https://codecov.io/gh/pratham-jaiswal/next-reel/graph/badge.svg)](https://codecov.io/gh/pratham-jaiswal/next-reel)
 
 Next Reel is a chat-first personal movie and TV discovery app for Trakt users. It pairs your Watchlist and Watched history with a tool-calling AI assistant that understands your full library, season progress, and franchise watch order.
 
