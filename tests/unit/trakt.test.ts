@@ -48,6 +48,7 @@ describe('trakt client library & progress helpers', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
   })
 
@@ -106,10 +107,11 @@ describe('trakt client library & progress helpers', () => {
   it('handles OAuth callback parsing, PKCE start/complete, and 401 refresh', async () => {
     const assignMock = vi.fn()
     const replaceStateMock = vi.fn()
-    const testOrigin = new URL(import.meta.env.VITE_TRAKT_REDIRECT_URI || 'https://nextreel.example/callback').origin
+    vi.stubEnv('VITE_TRAKT_CLIENT_ID', 'test-client-id')
+    vi.stubEnv('VITE_TRAKT_REDIRECT_URI', 'https://nextreel.example/callback')
     vi.stubGlobal('window', {
       sessionStorage: storage,
-      location: { origin: testOrigin, search: '?code=auth-code&state=state-1', pathname: '/callback', hash: '', assign: assignMock },
+      location: { origin: 'https://nextreel.example', search: '?code=auth-code&state=state-1', pathname: '/callback', hash: '', assign: assignMock },
       history: { replaceState: replaceStateMock },
     })
     vi.stubGlobal('document', { title: 'Next Reel' })
