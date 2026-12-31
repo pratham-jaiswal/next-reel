@@ -321,4 +321,77 @@ describe('openrouter-chat agent tools & compaction', () => {
     expect(fallbackResult.reply).toBe('Still works.')
     expect(fallbackResult.summary).toBe('Old')
   })
+
+  it('covers all browse sorts, search metadata/people filters, and tool error paths', async () => {
+    const toolResults: Array<Record<string, unknown>> = []
+    let turn = 0
+
+    const calls = [
+      { name: 'browse_titles', arguments: JSON.stringify({ list: 'all', sort: 'year', offset: 0, limit: 2 }) },
+      { name: 'browse_titles', arguments: JSON.stringify({ list: 'all', sort: 'runtime' }) },
+      { name: 'browse_titles', arguments: JSON.stringify({ list: 'all', sort: 'title' }) },
+      { name: 'browse_titles', arguments: JSON.stringify({ list: 'all', sort: 'library' }) },
+      {
+        name: 'search_titles',
+        arguments: JSON.stringify({
+          query: 'akane',
+          title: 'providence',
+          description: 'threat',
+          certification: 'r',
+          status: 'released',
+          language: 'ja',
+          country: 'jp',
+          year: 2023,
+          maxYear: 2024,
+          maxRating: 9,
+          minRuntime: 100,
+          maxRuntime: 130,
+          producer: 'koji yamamoto',
+          writer: 'makoto fukami',
+        }),
+      },
+      {
+        name: 'search_titles',
+        arguments: JSON.stringify({
+          network: 'apple',
+          minYear: 2025,
+        }),
+      },
+      { name: 'get_title', arguments: JSON.stringify({ title: 'Does Not Exist' }) },
+      { name: 'unknown_tool', arguments: '{}' },
+      { name: 'browse_titles', arguments: '{bad-json' },
+    ]
+
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content?: string }> }
+      const tools = body.messages.filter((m) => m.role === 'tool')
+      if (tools.length > turn) {
+        for (let i = turn; i < tools.length; i += 1) {
+          toolResults.push(JSON.parse(tools[i].content ?? '{}') as Record<string, unknown>)
+        }
+        turn = tools.length
+      }
+      if (turn < calls.length) {
+        const next = calls.slice(turn, turn + 3)
+        return new Response(JSON.stringify({
+          toolCalls: next.map((c, idx) => ({ id: `tc_${turn + idx}`, type: 'function', function: c })),
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ reply: 'All checked.' }), { status: 200 })
+    }))
+
+    const result = await requestOpenRouterChat('Exhaustive check', {
+      view: 'watchlist',
+      media: 'movies',
+      library: sampleLibrary,
+      history: [],
+    })
+
+    expect(result.reply).toBe('All checked.')
+    expect(toolResults[4].totalMatches).toBe(1)
+    expect(toolResults[5].totalMatches).toBe(0)
+    expect(toolResults[6].found).toBe(false)
+    expect(toolResults[7].error).toContain('Unknown tool')
+    expect(toolResults[8].error).toBe('Invalid tool arguments')
+  })
 })

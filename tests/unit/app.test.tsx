@@ -183,11 +183,21 @@ describe('App UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear chat' }))
     expect(screen.queryByText('What should I watch?')).toBeNull()
 
-    // AI fallback when OpenRouter errors
+    // AI fallback when OpenRouter errors (short, high-rated, and random branches)
     mockState.chatError = new Error('OpenRouter down')
     fireEvent.click(screen.getByRole('button', { name: 'Short movies under 100 minutes' }))
     await waitFor(() => {
-      expect(screen.getByText(/AI fallback: OpenRouter down/)).toBeTruthy()
+      expect(screen.getByText(/100 minutes or less/)).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Find highly rated titles' }))
+    await waitFor(() => {
+      expect(screen.getByText(/strongest-rated matches/)).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'What should I watch tonight?' }))
+    await waitFor(() => {
+      expect(screen.getByText(/For tonight, I’d start with/)).toBeTruthy()
     })
 
     // Refresh library and Disconnect

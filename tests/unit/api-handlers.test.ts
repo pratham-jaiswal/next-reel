@@ -342,5 +342,15 @@ describe('API handlers', () => {
         ],
       })
     })
+
+    it('handles missing TMDB token, network errors, and no-collection results gracefully', async () => {
+      delete process.env.TMDB_READ_ACCESS_TOKEN
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+
+      const { response, state } = createMockResponse()
+      await franchiseHandler(createRequest({ body: { title: 'Standalone Film', type: 'movie' } }), response)
+      expect(state.statusCode).toBe(200)
+      expect(state.body).toEqual({ source: 'none', franchiseName: null, entries: [] })
+    })
   })
 })
