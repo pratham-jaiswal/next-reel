@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TraktLibrary, TraktShowProgress } from '../../src/lib/trakt'
+import type { TraktLibrary, TraktMediaDetails, TraktShowProgress } from '../../src/lib/trakt'
 
 const showProgressById = new Map<number, TraktShowProgress>()
+const mediaDetailsByKey = new Map<string, TraktMediaDetails>()
 
 vi.mock('../../src/lib/library-cache', () => ({
   readTraktDataCache: vi.fn().mockResolvedValue(null),
@@ -17,6 +18,11 @@ vi.mock('../../src/lib/trakt', async (importOriginal) => {
       if (!progress) throw new Error('Missing mock progress')
       return progress
     }),
+    fetchTraktMediaDetails: vi.fn(async (type: 'movie' | 'show', id: number) => {
+      const details = mediaDetailsByKey.get(`${type}-${id}`)
+      if (!details) throw new Error('Missing mock details')
+      return details
+    }),
   }
 })
 
@@ -26,19 +32,59 @@ const sampleLibrary: TraktLibrary = {
   watchlist: [
     {
       rank: 1,
-      movie: { title: 'PSYCHO-PASS: Providence', year: 2023, rating: 7.4, runtime: 120, genres: ['anime', 'sci-fi'], ids: { trakt: 901 } },
+      my_rating: 9,
+      movie: {
+        title: 'PSYCHO-PASS: Providence',
+        year: 2023,
+        rating: 7.4,
+        runtime: 120,
+        certification: 'R',
+        status: 'released',
+        language: 'ja',
+        country: 'jp',
+        overview: 'Inspector Akane Tsunemori investigates a new threat.',
+        genres: ['anime', 'sci-fi'],
+        ids: { trakt: 901, tmdb: 9001 },
+      },
     },
     {
       rank: 2,
-      show: { title: 'Severance', year: 2022, rating: 8.7, runtime: 50, genres: ['drama', 'sci-fi'], ids: { trakt: 902 } },
+      show: {
+        title: 'Severance',
+        year: 2022,
+        rating: 8.7,
+        runtime: 50,
+        certification: 'TV-MA',
+        status: 'returning series',
+        network: 'Apple TV+',
+        language: 'en',
+        country: 'us',
+        overview: 'Employees undergo surgical separation of memories.',
+        genres: ['drama', 'sci-fi'],
+        ids: { trakt: 902 },
+      },
     },
   ],
   watched: [
     {
-      show: { title: 'Psycho-Pass', year: 2012, rating: 8.2, runtime: 24, genres: ['anime', 'crime'], ids: { trakt: 501 } },
+      show: {
+        title: 'Psycho-Pass',
+        year: 2012,
+        rating: 8.2,
+        runtime: 24,
+        genres: ['anime', 'crime'],
+        ids: { trakt: 501 },
+      },
     },
     {
-      movie: { title: 'PSYCHO-PASS: The Movie', year: 2015, rating: 7.5, runtime: 113, genres: ['anime', 'sci-fi'], ids: { trakt: 502 } },
+      movie: {
+        title: 'PSYCHO-PASS: The Movie',
+        year: 2015,
+        rating: 7.5,
+        runtime: 113,
+        genres: ['anime', 'sci-fi'],
+        ids: { trakt: 502 },
+      },
     },
   ],
 }
@@ -47,6 +93,7 @@ describe('openrouter-chat agent tools & compaction', () => {
   beforeEach(() => {
     vi.stubGlobal('window', globalThis)
     showProgressById.clear()
+    mediaDetailsByKey.clear()
     showProgressById.set(501, {
       aired: 41,
       completed: 33,
@@ -57,6 +104,17 @@ describe('openrouter-chat agent tools & compaction', () => {
         { number: 3, aired: 8, completed: 0 },
       ],
       next_episode: { season: 3, number: 1, title: 'Laelaps Calling' },
+    })
+    mediaDetailsByKey.set('movie-901', {
+      media: sampleLibrary.watchlist[0].movie!,
+      people: {
+        cast: [{ person: { name: 'Kana Hanazawa', ids: { trakt: 1 } }, character: 'Akane' }],
+        crew: {
+          directing: [{ person: { name: 'Naoyoshi Shiotani', ids: { trakt: 2 } } }],
+          production: [{ person: { name: 'Koji Yamamoto', ids: { trakt: 3 } } }],
+          writing: [{ person: { name: 'Makoto Fukami', ids: { trakt: 4 } } }],
+        },
+      },
     })
   })
 
@@ -75,7 +133,7 @@ describe('openrouter-chat agent tools & compaction', () => {
             toolCalls: [{
               id: 'call_1',
               type: 'function',
-              function: { name: 'browse_titles', arguments: JSON.stringify({ list: 'all', media: 'all', limit: 10 }) },
+              function: { name: 'browse_titles', arguments: JSON.stringify({ list: 'all', media: 'all', limit: 10, sort: 'rating' }) },
             }],
           }), { status: 200 })
         }
@@ -96,8 +154,63 @@ describe('openrouter-chat agent tools & compaction', () => {
     expect(result.reply).toBe('Done')
     expect(toolResults[0].total).toBe(4)
     const returned = toolResults[0].returned as Array<{ title: string; list: string }>
+    expect(returned[0].title).toBe('Severance')
     expect(returned.some((entry) => entry.list === 'watched')).toBe(true)
     expect(returned.some((entry) => entry.list === 'watchlist')).toBe(true)
+  })
+
+  it('supports search_titles filters (metadata + people) and get_title with show progress', async () => {
+    const toolResults: Array<Record<string, unknown>> = []
+    let step = 0
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content?: string }> }
+      const newToolMsgs = body.messages.filter((m) => m.role === 'tool')
+      if (step === 0) {
+        step += 1
+        return new Response(JSON.stringify({
+          toolCalls: [
+            {
+              id: 'c_search',
+              type: 'function',
+              function: {
+                name: 'search_titles',
+                arguments: JSON.stringify({
+                  list: 'watchlist',
+                  media: 'movies',
+                  genre: 'sci-fi',
+                  cast: 'kana hanazawa',
+                  director: 'shiotani',
+                  minYear: 2020,
+                  minRating: 7,
+                }),
+              },
+            },
+            {
+              id: 'c_get',
+              type: 'function',
+              function: { name: 'get_title', arguments: JSON.stringify({ title: 'Psycho-Pass', list: 'watched' }) },
+            },
+          ],
+        }), { status: 200 })
+      }
+      for (const msg of newToolMsgs) toolResults.push(JSON.parse(msg.content ?? '{}') as Record<string, unknown>)
+      return new Response(JSON.stringify({ reply: 'Found both.' }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await requestOpenRouterChat('Find Kana Hanazawa movie and my Psycho-Pass progress', {
+      view: 'watchlist',
+      media: 'movies',
+      library: sampleLibrary,
+      history: [],
+    })
+
+    expect(result.reply).toBe('Found both.')
+    expect(toolResults[0].totalMatches).toBe(1)
+    expect((toolResults[0].returned as Array<{ title: string }>)[0].title).toBe('PSYCHO-PASS: Providence')
+    expect(toolResults[1].found).toBe(true)
+    expect((toolResults[1].progress as { completed: number }).completed).toBe(33)
   })
 
   it('maps seasons and avoids false substring matches in check_watch_order', async () => {
@@ -158,15 +271,15 @@ describe('openrouter-chat agent tools & compaction', () => {
     expect(timeline.find((e) => e.title === 'PSYCHO-PASS 3')?.status).toBe('unwatched')
   })
 
-  it('auto-compacts older messages once history reaches threshold', async () => {
+  it('auto-compacts older messages once history reaches threshold and handles compaction failure', async () => {
     const history = Array.from({ length: 10 }, (_, index) => ({
       role: (index % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
       text: `Turn ${index + 1}: avoid horror`,
     }))
 
-    const requests: Array<{ mode?: string; summary?: string; messages?: unknown[] }> = []
+    const requests: Array<{ mode?: string; summary?: string }> = []
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as { mode?: string; summary?: string; messages?: unknown[] }
+      const body = JSON.parse(String(init?.body)) as { mode?: string; summary?: string }
       requests.push(body)
       if (body.mode === 'compact') {
         return new Response(JSON.stringify({ reply: '- User avoids horror' }), { status: 200 })
@@ -189,5 +302,23 @@ describe('openrouter-chat agent tools & compaction', () => {
     expect(requests[1].summary).toBe('- User avoids horror')
     expect(result.summary).toBe('- User avoids horror')
     expect(result.compactedCount).toBe(4)
+
+    // Graceful fallback if compaction returns 500
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { mode?: string }
+      if (body.mode === 'compact') return new Response('err', { status: 500 })
+      return new Response(JSON.stringify({ reply: 'Still works.' }), { status: 200 })
+    }))
+
+    const fallbackResult = await requestOpenRouterChat('Another pick', {
+      view: 'watchlist',
+      media: 'movies',
+      library: sampleLibrary,
+      history,
+      summary: 'Old',
+      compactedCount: 0,
+    })
+    expect(fallbackResult.reply).toBe('Still works.')
+    expect(fallbackResult.summary).toBe('Old')
   })
 })
