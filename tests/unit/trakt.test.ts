@@ -6,11 +6,15 @@ vi.mock('../../src/lib/library-cache', () => ({
 }))
 
 import {
+  beginTraktAuthorization,
+  clearTraktCallback,
+  completeTraktAuthorization,
   disconnectTrakt,
   fetchTraktLibrary,
   fetchTraktMediaDetails,
   fetchTraktShowProgress,
   fetchTraktShowSummary,
+  getTraktCallback,
   hasTraktSession,
 } from '../../src/lib/trakt'
 
@@ -97,5 +101,64 @@ describe('trakt client library & progress helpers', () => {
     const details = await fetchTraktMediaDetails('show', 501)
     expect(details.media.title).toBe('Psycho-Pass')
     expect(details.seasonSummary?.episode_count).toBe(22)
+  })
+
+  it('handles OAuth callback parsing, PKCE start/complete, and 401 refresh', async () => {
+    const assignMock = vi.fn()
+    const replaceStateMock = vi.fn()
+    const testOrigin = new URL(import.meta.env.VITE_TRAKT_REDIRECT_URI || 'https://nextreel.example/callback').origin
+    vi.stubGlobal('window', {
+      sessionStorage: storage,
+      location: { origin: testOrigin, search: '?code=auth-code&state=state-1', pathname: '/callback', hash: '', assign: assignMock },
+      history: { replaceState: replaceStateMock },
+    })
+    vi.stubGlobal('document', { title: 'Next Reel' })
+    vi.stubGlobal('crypto', {
+      getRandomValues: (arr: Uint8Array) => arr.fill(1),
+      subtle: { digest: async () => new Uint8Array(32).fill(2).buffer },
+    })
+
+    expect(getTraktCallback()).toEqual({ code: 'auth-code', state: 'state-1', error: null })
+    clearTraktCallback()
+    expect(replaceStateMock).toHaveBeenCalled()
+
+    await beginTraktAuthorization()
+    expect(assignMock).toHaveBeenCalledTimes(1)
+    const savedState = storage.getItem('next-reel.trakt.state')!
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        access_token: 'new-tok',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_token: 'new-ref',
+        scope: 'public',
+        created_at: Math.floor(Date.now() / 1000),
+      }), { status: 200 }),
+    ))
+    await completeTraktAuthorization('auth-code', savedState)
+    expect(hasTraktSession()).toBe(true)
+
+    // Test 401 auto-refresh
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/oauth/token')) {
+        return new Response(JSON.stringify({
+          access_token: 'refreshed-tok',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          refresh_token: 'ref2',
+          scope: 'public',
+          created_at: Math.floor(Date.now() / 1000),
+        }), { status: 200 })
+      }
+      calls += 1
+      if (calls === 1) return new Response('{}', { status: 401 })
+      return new Response(JSON.stringify({ aired: 10, completed: 10, seasons: [] }), { status: 200 })
+    }))
+
+    const progress = await fetchTraktShowProgress(777)
+    expect(progress.completed).toBe(10)
   })
 })
