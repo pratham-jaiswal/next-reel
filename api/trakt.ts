@@ -1,6 +1,6 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node'
+import type { ApiRequest, ApiResponse } from './_types'
 
-export default async function handler(request: VercelRequest, response: VercelResponse) {
+export default async function handler(request: ApiRequest, response: ApiResponse) {
   if (request.method !== 'GET') {
     response.setHeader('Allow', 'GET')
     return response.status(405).json({ error: 'Method not allowed' })
@@ -14,7 +14,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
 
   const headerAuthorization = request.headers.authorization
   const authorization = Array.isArray(headerAuthorization) ? headerAuthorization[0] : headerAuthorization
-  const isPublicMediaRequest = /^\/(?:movies|shows)\/[^/?]+/.test(traktPath)
+  const isPublicMediaRequest = !/\/progress\//.test(traktPath) && /^\/(?:movies|shows)\/[^/?]+/.test(traktPath)
   if (!isPublicMediaRequest && (!authorization || !authorization.startsWith('Bearer '))) {
     return response.status(401).json({ error: 'Trakt authorization required' })
   }

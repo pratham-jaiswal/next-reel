@@ -235,6 +235,8 @@ function App() {
       text: 'Tell me what you feel like watching. I’ll use your Trakt library to narrow it down.',
     },
   ])
+  const [chatSummary, setChatSummary] = useState('')
+  const [compactedCount, setCompactedCount] = useState(0)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
 
   async function refreshLibrary() {
@@ -365,10 +367,14 @@ function App() {
     void requestOpenRouterChat(trimmedPrompt, {
       view: selectedView,
       media: selectedMedia,
-      items: visibleItems,
+      library: library ?? { watchlist: [], watched: [] },
       history: chatMessages,
-    }).then((reply) => {
-      setChatMessages((messages) => [...messages, { role: 'assistant', text: reply }])
+      summary: chatSummary,
+      compactedCount,
+    }).then((result) => {
+      setChatSummary(result.summary)
+      setCompactedCount(result.compactedCount)
+      setChatMessages((messages) => [...messages, { role: 'assistant', text: result.reply }])
     }).catch((cause) => {
       const fallback = buildLibraryResponse(trimmedPrompt, visibleItems, isConnected)
       const message = cause instanceof Error ? cause.message : 'OpenRouter is unavailable'

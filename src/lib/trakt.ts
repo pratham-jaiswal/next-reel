@@ -34,6 +34,8 @@ export interface TraktMedia {
   ids: {
     trakt: number
     slug?: string
+    tmdb?: number
+    imdb?: string
   }
 }
 
@@ -59,6 +61,22 @@ export interface TraktPeople {
 export interface TraktSeasonSummary {
   season_count: number
   episode_count: number
+}
+
+export interface TraktShowProgress {
+  aired: number
+  completed: number
+  last_watched_at?: string | null
+  seasons: Array<{
+    number: number
+    aired: number
+    completed: number
+  }>
+  next_episode?: {
+    season: number
+    number: number
+    title?: string | null
+  } | null
 }
 
 export interface TraktMediaDetails {
@@ -398,6 +416,16 @@ export async function fetchTraktShowSummary(id: number): Promise<TraktSeasonSumm
   }
   await writeTraktDataCache(cacheKey, summary).catch(() => undefined)
   return summary
+}
+
+export async function fetchTraktShowProgress(id: number): Promise<TraktShowProgress> {
+  const cacheKey = `show-progress:${id}`
+  const cached = await readTraktDataCache<TraktShowProgress>(cacheKey)
+  if (cached) return cached
+
+  const progress = await fetchApiPage<TraktShowProgress>(`/shows/${id}/progress/watched`)
+  await writeTraktDataCache(cacheKey, progress).catch(() => undefined)
+  return progress
 }
 
 export async function fetchTraktMediaDetails(

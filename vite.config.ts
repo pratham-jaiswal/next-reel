@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { resolveFranchiseOrder } from './api/_franchise.ts'
 
 type ChatMiddleware = (
   req: IncomingMessage,
@@ -20,14 +21,16 @@ function traktApiProxyPlugin(env: Record<string, string>): Plugin {
     const authorization = req.headers.authorization
 
     try {
-      const traktPath = (req.url ?? '').replace(/^\/?/, '/')
+      const requestUrl = new URL(req.url ?? '/', 'http://localhost')
+      const queryPath = requestUrl.searchParams.get('path')?.trim()
+      const traktPath = queryPath || (req.url ?? '').replace(/^\/?/, '/')
       if (!/^\/(?:sync|movies|shows|users|lists|calendars|recommendations)(?:\/|\?|$)/.test(traktPath)) {
         res.statusCode = 400
         res.end(JSON.stringify({ error: 'Unsupported Trakt API path' }))
         return
       }
 
-      const isPublicMediaRequest = /^\/(?:movies|shows)\/[^/?]+/.test(traktPath)
+      const isPublicMediaRequest = !/\/progress\//.test(traktPath) && /^\/(?:movies|shows)\/[^/?]+/.test(traktPath)
       if (!isPublicMediaRequest && (typeof authorization !== 'string' || !authorization.startsWith('Bearer '))) {
         res.statusCode = 401
         res.end(JSON.stringify({ error: 'Trakt authorization required' }))
@@ -99,25 +102,35 @@ function openRouterChatPlugin(env: Record<string, string>): Plugin {
     }
 
     let body = ''
+    let tooLarge = false
     req.setEncoding('utf8')
     req.on('data', (chunk: string) => {
+      if (tooLarge) return
       body += chunk
-      if (body.length > 32_000) {
-        req.destroy()
-        res.statusCode = 413
-        res.end(JSON.stringify({ error: 'Request too large' }))
+      if (body.length > 128_000) {
+        tooLarge = true
       }
     })
 
     req.on('end', async () => {
+      if (tooLarge) {
+        res.statusCode = 413
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: 'Request too large' }))
+        return
+      }
       try {
         const payload = JSON.parse(body) as {
           prompt?: unknown
           view?: unknown
           media?: unknown
+          mode?: unknown
+          summary?: unknown
           messages?: unknown
         }
+        const mode = payload.mode === 'compact' ? 'compact' : 'chat'
         const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''
+        const summary = typeof payload.summary === 'string' ? payload.summary.trim().slice(0, 2_000) : ''
         const conversation: Array<Record<string, unknown>> = []
         if (Array.isArray(payload.messages)) {
           for (const entry of payload.messages.slice(-40)) {
@@ -172,17 +185,22 @@ function openRouterChatPlugin(env: Record<string, string>): Plugin {
           .filter((fallback) => fallback && fallback !== model)
           .slice(0, 2)
         const models = [model, ...fallbackModels]
-        const systemPrompt = `You are Next Reel, a personal movie and TV recommendation assistant. You do not have the user's full library in this prompt. Use browse_titles, search_titles, and get_title to inspect the active ${String(payload.view)} library filtered to ${String(payload.media)}. Search by title, description/overview, genre, cast, director, producer, writer, year, rating, runtime, certification, status, network, language, or country. For an actor/actress request, always set the search_titles cast parameter to the person's name; do not put an actor name in the general query field. For director, producer, or writer requests, use the matching dedicated filter. Browse only as needed, paginate when useful, and call get_title for deeper details. Never claim a title is in the library unless a tool result proves it. Keep answers concise and explain one useful reason for each recommendation.`
+        const summaryNote = summary ? `\n\nEarlier conversation summary:\n${summary}` : ''
+        const systemPrompt = mode === 'compact'
+          ? `Summarize this conversation between a user and Next Reel (a movie and TV recommendation assistant). Preserve: (1) the user's stated preferences, moods, genres, people, runtime, and exclusions; (2) titles already recommended, liked, or rejected; and (3) key library facts established. Be concise and factual in bullet points under 250 words.${summaryNote}`
+          : `You are Next Reel, a personal movie and TV recommendation assistant. Your prompt does not include the user's library; use browse_titles, search_titles, get_title, and check_watch_order to inspect their local Trakt library across both "watchlist" and "watched" lists and both "movies" and "shows". The user currently has the "${String(payload.view)}" (${String(payload.media)}) tab open in the UI. Use list="watchlist" when recommending something new to watch, list="watched" when asked about watch history or past favorites, and list="all" when comparing lists or searching across the whole library. Before recommending a title that may belong to a series or franchise (or when asked what to watch next in one), call check_watch_order to verify sequel/prequel order and show progress; if earlier entries are unwatched or in progress, recommend the next entry in order instead of jumping ahead. Search by title, description/overview, genre, cast, director, producer, writer, year, rating, runtime, certification, status, network, language, or country. For an actor/actress request, always set the cast parameter to the person's name rather than the general query field. For director, producer, or writer requests, use the matching dedicated filter. Browse only as needed, paginate when useful, and call get_title for deeper details. Never claim a title is in the library unless a tool result proves it. Keep answers concise and explain one useful reason for each recommendation.${summaryNote}`
 
         const tools = [
           {
             type: 'function',
             function: {
               name: 'browse_titles',
-              description: 'Browse the active local Trakt library in pages.',
+              description: 'Browse the local Trakt library across watchlist and/or watched lists in pages.',
               parameters: {
                 type: 'object',
                 properties: {
+                  list: { type: 'string', enum: ['watchlist', 'watched', 'all'], description: 'Which library list to browse. Defaults to "all".' },
+                  media: { type: 'string', enum: ['movies', 'shows', 'all'], description: 'Filter by movies, shows, or all. Defaults to "all".' },
                   offset: { type: 'number', description: 'Zero-based result offset.' },
                   limit: { type: 'number', description: 'Titles to return, from 1 to 20.' },
                   sort: { type: 'string', enum: ['library', 'rating', 'year', 'runtime', 'title'] },
@@ -194,10 +212,12 @@ function openRouterChatPlugin(env: Record<string, string>): Plugin {
             type: 'function',
             function: {
               name: 'search_titles',
-              description: 'Search local titles using structured metadata and people filters.',
+              description: 'Search local titles across watchlist and/or watched lists using structured metadata and people filters.',
               parameters: {
                 type: 'object',
                 properties: {
+                  list: { type: 'string', enum: ['watchlist', 'watched', 'all'], description: 'Which library list to search. Defaults to "all".' },
+                  media: { type: 'string', enum: ['movies', 'shows', 'all'], description: 'Filter by movies, shows, or all. Defaults to "all".' },
                   query: { type: 'string', description: 'General text phrase matched across title metadata.' },
                   title: { type: 'string', description: 'Title name or partial title.' },
                   description: { type: 'string', description: 'Words or phrase expected in the overview.' },
@@ -227,11 +247,27 @@ function openRouterChatPlugin(env: Record<string, string>): Plugin {
             type: 'function',
             function: {
               name: 'get_title',
-              description: 'Get detailed local metadata for one title.',
+              description: 'Get detailed local metadata for one title from the watchlist or watched library.',
               parameters: {
                 type: 'object',
                 properties: {
                   title: { type: 'string', description: 'Exact or partial title from the library.' },
+                  list: { type: 'string', enum: ['watchlist', 'watched', 'all'], description: 'Optional list to search in. Defaults to "all".' },
+                },
+                required: ['title'],
+              },
+            },
+          },
+          {
+            type: 'function',
+            function: {
+              name: 'check_watch_order',
+              description: 'Check if a title belongs to a multi-part franchise/series, see which parts are watched or in progress, and find the very next entry to watch.',
+              parameters: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string', description: 'Title to check in the franchise/series.' },
+                  type: { type: 'string', enum: ['movie', 'show'], description: 'Optional media type hint.' },
                 },
                 required: ['title'],
               },
@@ -254,10 +290,9 @@ function openRouterChatPlugin(env: Record<string, string>): Plugin {
             body: JSON.stringify({
               model,
               models,
-              temperature: 0.7,
-              max_tokens: 500,
-              tools,
-              tool_choice: 'auto',
+              temperature: mode === 'compact' ? 0.2 : 0.7,
+              max_tokens: mode === 'compact' ? 350 : 500,
+              ...(mode === 'compact' ? {} : { tools, tool_choice: 'auto' }),
               provider: {
                 allow_fallbacks: true,
               },
@@ -345,6 +380,56 @@ function openRouterChatPlugin(env: Record<string, string>): Plugin {
   }
 }
 
+function franchisePlugin(env: Record<string, string>): Plugin {
+  const handler: ChatMiddleware = (req, res) => {
+    if (req.method !== 'POST') {
+      res.statusCode = 405
+      res.setHeader('Allow', 'POST')
+      res.end(JSON.stringify({ error: 'Method not allowed' }))
+      return
+    }
+
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk: string) => {
+      body += chunk
+    })
+    req.on('end', async () => {
+      try {
+        const payload = JSON.parse(body) as { title?: unknown; type?: unknown; tmdbId?: unknown }
+        const title = typeof payload.title === 'string' ? payload.title.trim() : ''
+        if (!title || title.length > 200) {
+          res.statusCode = 422
+          res.end(JSON.stringify({ error: 'Title must be between 1 and 200 characters' }))
+          return
+        }
+
+        const result = await resolveFranchiseOrder({
+          title,
+          type: payload.type === 'show' ? 'show' : 'movie',
+          tmdbId: typeof payload.tmdbId === 'number' && Number.isFinite(payload.tmdbId) ? payload.tmdbId : undefined,
+          tmdbToken: env.TMDB_READ_ACCESS_TOKEN,
+        })
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(result))
+      } catch {
+        res.statusCode = 502
+        res.end(JSON.stringify({ error: 'Franchise lookup failed' }))
+      }
+    })
+  }
+
+  return {
+    name: 'next-reel-franchise-lookup',
+    configureServer(server) {
+      server.middlewares.use('/api/franchise', handler)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/franchise', handler)
+    },
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '')
   const allowedHosts = (env.VITE_ALLOWED_HOSTS ?? '')
@@ -353,7 +438,7 @@ export default defineConfig(({ mode }) => {
     .filter(Boolean)
 
   return {
-    plugins: [react(), traktApiProxyPlugin(env), openRouterChatPlugin(env)],
+    plugins: [react(), traktApiProxyPlugin(env), openRouterChatPlugin(env), franchisePlugin(env)],
     server: {
       allowedHosts,
     },

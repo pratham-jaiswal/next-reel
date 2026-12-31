@@ -1,8 +1,8 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node'
+import type { ApiRequest, ApiResponse } from './_types'
 
 const requests = new Map<string, { count: number; resetAt: number }>()
 
-export default async function handler(request: VercelRequest, response: VercelResponse) {
+export default async function handler(request: ApiRequest, response: ApiResponse) {
   if (request.method !== 'POST') {
     response.setHeader('Allow', 'POST')
     return response.status(405).json({ error: 'Method not allowed' })
@@ -22,17 +22,19 @@ export default async function handler(request: VercelRequest, response: VercelRe
     }
   }
 
-  let payload: { prompt?: unknown; view?: unknown; media?: unknown; messages?: unknown }
+  let payload: { prompt?: unknown; view?: unknown; media?: unknown; mode?: unknown; summary?: unknown; messages?: unknown }
   try {
     payload = typeof request.body === 'string' ? JSON.parse(request.body) as typeof payload : request.body as typeof payload
   } catch {
     return response.status(400).json({ error: 'Invalid JSON request' })
   }
 
+  const mode = payload.mode === 'compact' ? 'compact' : 'chat'
   const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''
   if (!prompt || prompt.length > 2000) {
     return response.status(422).json({ error: 'Prompt must be between 1 and 2000 characters' })
   }
+  const summary = typeof payload.summary === 'string' ? payload.summary.trim().slice(0, 2000) : ''
 
   const apiKey = process.env.OPENROUTER_API_KEY?.trim()
   if (!apiKey) {
@@ -70,23 +72,27 @@ export default async function handler(request: VercelRequest, response: VercelRe
     }
   }
 
-  const systemPrompt = `You are Next Reel, a personal movie and TV recommendation assistant. You do not have the user's full library in this prompt. Use browse_titles, search_titles, and get_title to inspect the active ${String(payload.view)} library filtered to ${String(payload.media)}. Search by title, description/overview, genre, cast, director, producer, writer, year, rating, runtime, certification, status, network, language, or country. For an actor/actress request, always set the cast parameter to the person's name. For director, producer, or writer requests, use the matching filter. Never claim a title is in the library unless a tool result proves it. Keep answers concise and explain one useful reason for each recommendation.`
+  const summaryNote = summary ? `\n\nEarlier conversation summary:\n${summary}` : ''
+  const systemPrompt = mode === 'compact'
+    ? `Summarize this conversation between a user and Next Reel (a movie and TV recommendation assistant). Preserve: (1) the user's stated preferences, moods, genres, people, runtime, and exclusions; (2) titles already recommended, liked, or rejected; and (3) key library facts established. Be concise and factual in bullet points under 250 words.${summaryNote}`
+    : `You are Next Reel, a personal movie and TV recommendation assistant. Your prompt does not include the user's library; use browse_titles, search_titles, get_title, and check_watch_order to inspect their local Trakt library across both "watchlist" and "watched" lists and both "movies" and "shows". The user currently has the "${String(payload.view)}" (${String(payload.media)}) tab open in the UI. Use list="watchlist" when recommending something new to watch, list="watched" when asked about watch history or past favorites, and list="all" when comparing lists or searching across the whole library. Before recommending a title that may belong to a series or franchise (or when asked what to watch next in one), call check_watch_order to verify sequel/prequel order and show progress; if earlier entries are unwatched or in progress, recommend the next entry in order instead of jumping ahead. Search by title, description/overview, genre, cast, director, producer, writer, year, rating, runtime, certification, status, network, language, or country. For an actor/actress request, always set the cast parameter to the person's name rather than the general query field. For director, producer, or writer requests, use the matching dedicated filter. Browse only as needed, paginate when useful, and call get_title for deeper details. Never claim a title is in the library unless a tool result proves it. Keep answers concise and explain one useful reason for each recommendation.${summaryNote}`
 
   const tools = [
     {
       type: 'function',
       function: {
         name: 'browse_titles',
-        description: 'Browse the active local Trakt library in pages.',
-        parameters: { type: 'object', properties: { offset: { type: 'number' }, limit: { type: 'number' }, sort: { type: 'string', enum: ['library', 'rating', 'year', 'runtime', 'title'] } } },
+        description: 'Browse the local Trakt library across watchlist and/or watched lists in pages.',
+        parameters: { type: 'object', properties: { list: { type: 'string', enum: ['watchlist', 'watched', 'all'] }, media: { type: 'string', enum: ['movies', 'shows', 'all'] }, offset: { type: 'number' }, limit: { type: 'number' }, sort: { type: 'string', enum: ['library', 'rating', 'year', 'runtime', 'title'] } } },
       },
     },
     {
       type: 'function',
       function: {
         name: 'search_titles',
-        description: 'Search local titles using metadata and people filters.',
+        description: 'Search local titles across watchlist and/or watched lists using metadata and people filters.',
         parameters: { type: 'object', properties: {
+          list: { type: 'string', enum: ['watchlist', 'watched', 'all'] }, media: { type: 'string', enum: ['movies', 'shows', 'all'] },
           query: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' }, genre: { type: 'string' },
           cast: { type: 'string' }, director: { type: 'string' }, producer: { type: 'string' }, writer: { type: 'string' },
           year: { type: 'number' }, minYear: { type: 'number' }, maxYear: { type: 'number' }, minRating: { type: 'number' }, maxRating: { type: 'number' },
@@ -99,8 +105,16 @@ export default async function handler(request: VercelRequest, response: VercelRe
       type: 'function',
       function: {
         name: 'get_title',
-        description: 'Get detailed local metadata for one title.',
-        parameters: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+        description: 'Get detailed local metadata for one title from the watchlist or watched library.',
+        parameters: { type: 'object', properties: { title: { type: 'string' }, list: { type: 'string', enum: ['watchlist', 'watched', 'all'] } }, required: ['title'] },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'check_watch_order',
+        description: 'Check if a title belongs to a multi-part franchise/series, see which parts are watched or in progress, and find the very next entry to watch.',
+        parameters: { type: 'object', properties: { title: { type: 'string' }, type: { type: 'string', enum: ['movie', 'show'] } }, required: ['title'] },
       },
     },
   ]
@@ -116,7 +130,15 @@ export default async function handler(request: VercelRequest, response: VercelRe
         'HTTP-Referer': process.env.OPENROUTER_SITE_URL?.trim() || 'https://nextreel.prathamjaiswal.com',
         'X-Title': 'Next Reel',
       },
-      body: JSON.stringify({ model, models, temperature: 0.7, max_tokens: 500, tools, tool_choice: 'auto', provider: { allow_fallbacks: true }, messages: [{ role: 'system', content: systemPrompt }, ...conversation] }),
+      body: JSON.stringify({
+        model,
+        models,
+        temperature: mode === 'compact' ? 0.2 : 0.7,
+        max_tokens: mode === 'compact' ? 350 : 500,
+        ...(mode === 'compact' ? {} : { tools, tool_choice: 'auto' }),
+        provider: { allow_fallbacks: true },
+        messages: [{ role: 'system', content: systemPrompt }, ...conversation],
+      }),
       signal: controller.signal,
     })
 
